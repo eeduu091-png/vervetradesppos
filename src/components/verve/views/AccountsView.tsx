@@ -46,6 +46,7 @@ interface AccountsViewProps {
 export function AccountsView({ accounts, onRefresh }: AccountsViewProps) {
   const [showLinkDialog, setShowLinkDialog] = useState(false);
   const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
   const showToast = useAppStore((s) => s.showToast);
 
   async function handleDisconnect(id: string, login: string) {
@@ -63,6 +64,24 @@ export function AccountsView({ accounts, onRefresh }: AccountsViewProps) {
       showToast("error", "Network error");
     }
     setDisconnectingId(null);
+  }
+
+  async function handleSync(id: string, login: string) {
+    setSyncingId(id);
+    try {
+      const res = await fetch(`/api/accounts/${id}/sync`, { method: "POST" });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        showToast("success", `Account ${login} synced`);
+        onRefresh();
+      } else {
+        showToast("error", data.error ?? "Sync failed");
+        onRefresh(); // Refresh to show ERROR status
+      }
+    } catch {
+      showToast("error", "Network error during sync");
+    }
+    setSyncingId(null);
   }
 
   return (
@@ -156,6 +175,8 @@ export function AccountsView({ accounts, onRefresh }: AccountsViewProps) {
               index={idx}
               onDisconnect={() => handleDisconnect(acc.id, acc.login)}
               disconnecting={disconnectingId === acc.id}
+              onSync={() => handleSync(acc.id, acc.login)}
+              syncing={syncingId === acc.id}
             />
           ))}
         </div>
@@ -166,7 +187,7 @@ export function AccountsView({ accounts, onRefresh }: AccountsViewProps) {
         onOpenChange={setShowLinkDialog}
         onLinked={() => {
           onRefresh();
-          showToast("success", "MT5 account linked! Sync in progress...");
+          showToast("success", "MT5 account connected successfully");
         }}
       />
     </div>
@@ -202,11 +223,15 @@ function AccountCard({
   index,
   onDisconnect,
   disconnecting,
+  onSync,
+  syncing,
 }: {
   account: MT5Account;
   index: number;
   onDisconnect: () => void;
   disconnecting: boolean;
+  onSync: () => void;
+  syncing: boolean;
 }) {
   const statusKey = account.status.toLowerCase() as Parameters<
     typeof StatusDot
@@ -216,6 +241,7 @@ function AccountCard({
     return account.balance + (seed - 50) * 80;
   });
   const plColor = account.floatingPL >= 0 ? "#00ff88" : "#ff3b30";
+  const isError = account.status === "ERROR";
 
   return (
     <motion.div
@@ -223,6 +249,7 @@ function AccountCard({
       animate={{ opacity: 1, y: 0 }}
       transition={{ delay: index * 0.05 }}
       className="rounded-lg border border-border bg-card p-4 glow-border"
+      style={isError ? { borderColor: "rgba(255, 59, 48, 0.4)" } : undefined}
     >
       {/* Header */}
       <div className="flex items-start justify-between">
@@ -326,8 +353,19 @@ function AccountCard({
           <span>{account.propFirm.replace(/_/g, " ")}</span>
         </div>
         <div className="flex items-center gap-1">
-          <Button size="icon" variant="ghost" className="h-7 w-7 text-muted-foreground hover:text-primary" onClick={onDisconnect}>
-            <RefreshCw size={12} />
+          <Button
+            size="icon"
+            variant="ghost"
+            className="h-7 w-7 text-muted-foreground hover:text-primary"
+            onClick={onSync}
+            disabled={syncing}
+            title="Re-sync from MT5"
+          >
+            {syncing ? (
+              <Loader2 size={12} className="animate-spin" />
+            ) : (
+              <RefreshCw size={12} />
+            )}
           </Button>
           <Button size="icon" variant="ghost" className="h-7 w-7 text-muted-foreground hover:text-warning">
             <Power size={12} />
@@ -341,6 +379,7 @@ function AccountCard({
             className="h-7 w-7 text-muted-foreground hover:text-destructive"
             onClick={onDisconnect}
             disabled={disconnecting}
+            title="Disconnect"
           >
             {disconnecting ? (
               <Loader2 size={12} className="animate-spin" />
@@ -398,8 +437,10 @@ function LinkAccountDialog({
         }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? "Failed to link account");
+      if (!res.ok || data.ok === false) {
+        // Surface real MT5 connection errors from the bridge
+        const errMsg = data.error ?? "Failed to link account. Check your MT5 credentials and try again.";
+        setError(errMsg);
         setLoading(false);
         return;
       }

@@ -1,0 +1,13 @@
+{
+  "name": "verve-mt5-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --hot index.ts",
+    "start": "bun index.ts"
+  },
+  "dependencies": {
+    "metaapi.cloud-sdk": "^8.0.0"
+  }
+}

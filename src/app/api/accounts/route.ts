@@ -3,6 +3,15 @@ import { db } from "@/lib/db";
 import { encrypt } from "@/lib/crypto";
 import { requireUser } from "@/lib/auth";
 
+// Bridge URL — in production on Vercel, set MT5_BRIDGE_URL to your external worker's URL.
+// In dev (this sandbox), call the bridge directly on localhost:3001 (the bridge runs locally).
+function bridgeUrl(path: string): string {
+  const base = process.env.MT5_BRIDGE_URL;
+  if (base) return `${base}${path}`;
+  // Dev: bridge runs locally on port 3001
+  return `http://localhost:3001${path}`;
+}
+
 // GET /api/accounts — list current user's MT5 accounts
 export async function GET() {
   try {
@@ -44,12 +53,15 @@ export async function GET() {
   }
 }
 
-// POST /api/accounts — link a new MT5 account
+// POST /api/accounts — link a new MT5 account (calls the external bridge to actually connect)
 export async function POST(req: Request) {
   try {
     const user = await requireUser();
     const body = await req.json();
-    const { login, password, server, broker, propFirm, phase, startingBalance, leverage, currency, ruleSetId } = body as {
+    const {
+      login, password, server, broker,
+      propFirm, phase, startingBalance, leverage, currency, ruleSetId,
+    } = body as {
       login?: string;
       password?: string;
       server?: string;
@@ -71,75 +83,124 @@ export async function POST(req: Request) {
 
     // Encrypt password at rest with AES-256-GCM
     const passwordCipher = encrypt(password);
-
+    const startBal = startingBalance ?? 10000;
     const account = await db.mT5Account.create({
       data: {
         userId: user.userId,
         login: login.trim(),
         server: server.trim(),
-        broker: (broker ?? "Unknown").trim(),
+        broker: (broker ?? "Custom Broker").trim(),
         passwordCipher,
         status: "SYNCING",
-        balance: startingBalance ?? 10000,
-        equity: startingBalance ?? 10000,
+        balance: startBal,
+        equity: startBal,
         margin: 0,
-        freeMargin: startingBalance ?? 10000,
+        freeMargin: startBal,
         marginLevel: 0,
         floatingPL: 0,
         currency: currency ?? "USD",
         leverage: leverage ?? 100,
         phase: phase ?? "PHASE_1",
         propFirm: propFirm ?? "CUSTOM",
-        startingBalance: startingBalance ?? 10000,
+        startingBalance: startBal,
         ruleSetId: ruleSetId ?? null,
         connectedAt: new Date(),
         lastTickAt: new Date(),
       },
     });
 
-    // Audit
-    await db.auditLog.create({
-      data: {
-        actorId: user.userId,
-        actorEmail: user.email,
-        action: "MT5_ACCOUNT_LINKED",
-        target: `${login}@${server}`,
-        ip: req.headers.get("x-forwarded-for") ?? "unknown",
-        details: `Linked MT5 account ${login} on ${server}`,
-      },
-    });
+    // ---- Call the external MT5 bridge to actually connect ----
+    // Per SRS §2.1, the persistent TCP connection to MT5 broker servers happens
+    // in the external worker, NOT in this Vercel serverless function.
+    let connectionResult:
+      | { ok: true; status: string; mode: string; account: Record<string, number | string>; error?: string }
+      | { ok: false; status: string; mode: string; error: string; account?: never };
 
-    // Simulate the sync process: after a delay, mark CONNECTED
-    // (In production, the external MT5 worker would emit this status change.)
-    setTimeout(async () => {
-      try {
-        await db.mT5Account.update({
-          where: { id: account.id },
-          data: { status: "CONNECTED", lastTickAt: new Date() },
-        });
-      } catch (e) {
-        console.error("[accounts POST] sync simulation error:", e);
-      }
-    }, 2500);
+    try {
+      const bridgeRes = await fetch(bridgeUrl("/connect"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          accountId: account.id,
+          login: login.trim(),
+          password, // plain password sent to bridge over TLS; bridge doesn't store it
+          server: server.trim(),
+          broker: (broker ?? "Custom Broker").trim(),
+          startingBalance: startBal,
+          currency: currency ?? "USD",
+          leverage: leverage ?? 100,
+        }),
+      });
+      connectionResult = await bridgeRes.json() as typeof connectionResult;
+    } catch (err) {
+      console.error("[accounts POST] Bridge unreachable:", err);
+      connectionResult = {
+        ok: false,
+        status: "ERROR",
+        mode: "unknown",
+        error: "MT5 bridge service is unreachable. Please try again in a moment.",
+      };
+    }
 
-    // Return safe representation (no cipher)
-    return NextResponse.json({
-      ok: true,
-      account: {
-        id: account.id,
-        login: account.login,
-        server: account.server,
-        broker: account.broker,
-        status: account.status,
-        balance: account.balance,
-        equity: account.equity,
-        currency: account.currency,
-        leverage: account.leverage,
-        phase: account.phase,
-        propFirm: account.propFirm,
-        startingBalance: account.startingBalance,
-      },
-    });
+    if (connectionResult.ok) {
+      // Update account with real data from the bridge
+      const updated = await db.mT5Account.update({
+        where: { id: account.id },
+        data: {
+          status: "CONNECTED",
+          balance: Number(connectionResult.account.balance) || startBal,
+          equity: Number(connectionResult.account.equity) || startBal,
+          margin: Number(connectionResult.account.margin) || 0,
+          freeMargin: Number(connectionResult.account.freeMargin) || startBal,
+          marginLevel: Number(connectionResult.account.marginLevel) || 0,
+          floatingPL: Number(connectionResult.account.floatingPL) || 0,
+          lastTickAt: new Date(),
+        },
+      });
+
+      await db.auditLog.create({
+        data: {
+          actorId: user.userId,
+          actorEmail: user.email,
+          action: "MT5_ACCOUNT_LINKED",
+          target: `${login}@${server}`,
+          ip: req.headers.get("x-forwarded-for") ?? "unknown",
+          details: `Linked MT5 account ${login} on ${server} (mode: ${connectionResult.mode})`,
+        },
+      });
+
+      return NextResponse.json({
+        ok: true,
+        mode: connectionResult.mode,
+        account: {
+          id: updated.id,
+          login: updated.login,
+          server: updated.server,
+          broker: updated.broker,
+          status: updated.status,
+          balance: updated.balance,
+          equity: updated.equity,
+          currency: updated.currency,
+          leverage: updated.leverage,
+          phase: updated.phase,
+          propFirm: updated.propFirm,
+          startingBalance: updated.startingBalance,
+        },
+      });
+    } else {
+      // Bridge returned an error — update account status to ERROR and return the message
+      await db.mT5Account.update({
+        where: { id: account.id },
+        data: { status: "ERROR" },
+      });
+
+      return NextResponse.json({
+        ok: false,
+        mode: connectionResult.mode,
+        error: connectionResult.error,
+        accountId: account.id,
+      });
+    }
   } catch (err) {
     if (err instanceof Response) return err;
     console.error("[accounts POST] error:", err);

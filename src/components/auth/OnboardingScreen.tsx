@@ -80,13 +80,15 @@ export function OnboardingScreen() {
         }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? "Failed to link account");
+      if (!res.ok || data.ok === false) {
+        // Bridge returned a real MT5 connection error — surface it to the user
+        const errMsg = data.error ?? "Failed to link account. Please check your credentials and try again.";
+        setError(errMsg);
         setLoading(false);
         return;
       }
       setStep("done");
-      showToast("success", "MT5 account linked! Sync in progress...");
+      showToast("success", data.mode === "real" ? "Real MT5 account connected!" : "MT5 account connected (simulation mode)");
     } catch (err) {
       setError("Network error. Please try again.");
       setLoading(false);

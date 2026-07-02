@@ -32,9 +32,9 @@ Per SRS §2.1, the system uses a **hybrid Vercel-native architecture**:
 
 ```
 ┌──────────────────┐     ┌──────────────────┐     ┌──────────────────┐
-│  Vercel Frontend │◄───►│  External MT5    │◄───►│  MetaTrader 5    │
-│  (Next.js)       │ WS  │  Worker          │ TCP │  Broker Servers  │
-│                  │     │  (Render/Railway)│     │                  │
+│  Vercel Frontend │ HTTP│  MT5 Bridge      │ TCP │  MetaTrader 5    │
+│  (Next.js)       │◄───►│  Service         │◄───►│  Broker Servers  │
+│                  │     │  (Render/Railway)│     │  (via MetaApi)   │
 └──────────────────┘     └──────────────────┘     └──────────────────┘
         │
         ▼
@@ -45,9 +45,21 @@ Per SRS §2.1, the system uses a **hybrid Vercel-native architecture**:
 ```
 
 - The **Vercel-hosted Next.js app** handles all UI, auth, API routes, and database access.
-- The **external persistent worker** (deployed separately to Render / Railway / Fly.io) maintains long-lived TCP connections to MT5 broker servers — something Vercel serverless cannot do.
-- The worker pushes live ticks to the frontend via Pusher / Ably / Redis Pub/Sub.
-- The frontend degrades gracefully when the worker is down (shows cached data + "Sync Delayed" warning).
+- The **MT5 Bridge Service** (`mini-services/mt5-bridge/`) is the external persistent worker that maintains TCP connections to MT5 broker servers — something Vercel serverless cannot do. Deploy it separately to Render / Railway / Fly.io.
+- The bridge uses [MetaApi.cloud](https://metaapi.cloud) SDK to connect to real MT5 brokers from any platform (no Windows required). Users register their MT5 account on the MetaApi dashboard, then this bridge proxies connection requests.
+- **Two modes**:
+  - **Real mode** (`METAAPI_API_KEY` set on the bridge): connects to real MT5 broker servers via MetaApi
+  - **Simulation mode** (no API key): returns realistic data, clearly logged — useful for development and demos
+- The Next.js app calls the bridge via HTTP: `POST /connect`, `GET /sync/:accountId`, `POST /disconnect`. Set `MT5_BRIDGE_URL` on Vercel to your bridge's public URL.
+
+### MT5 Bridge Endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/health` | Health check + mode (real/simulation) + active connection count |
+| `POST` | `/connect` | Connect to MT5 broker — body: `{ accountId, login, password, server, broker, startingBalance, currency, leverage }` |
+| `GET` | `/sync/:accountId` | Refresh account data (balance, equity, margin, positions) from MT5 |
+| `POST` | `/disconnect` | Close the MT5 TCP connection — body: `{ accountId }` |
 
 ## Quick Start (Local Dev)
 
@@ -57,7 +69,8 @@ bun install
 
 # 2. Set up environment
 cp .env.example .env
-# Edit .env — at minimum set NEXTAUTH_SECRET and MT5_ENC_KEY to strong random values
+# Edit .env — at minimum set NEXTAUTH_SECRET and MT5_ENC_KEY to strong random values.
+# Set METAAPI_API_KEY to connect to REAL MT5 brokers (optional — simulation mode works without it).
 
 # 3. Push database schema
 bun run db:push
@@ -65,11 +78,23 @@ bun run db:push
 # 4. Seed admin + demo users + prop firm templates
 bun run db:seed
 
-# 5. Start dev server
+# 5. Start the MT5 bridge service (port 3001)
+cd mini-services/mt5-bridge && bun install && cd ../..
+bun run --filter mini-services/mt5-bridge dev
+# (or: cd mini-services/mt5-bridge && bun run dev)
+
+# 6. Start the Next.js dev server (port 3000)
 bun run dev
 ```
 
 Open http://localhost:3000.
+
+**To enable real MT5 connections** (instead of simulation mode):
+1. Sign up at [metaapi.cloud](https://metaapi.cloud) (free tier available)
+2. Register your MT5 account on the MetaApi dashboard
+3. Generate an API token
+4. Set `METAAPI_API_KEY=your_token` in `mini-services/mt5-bridge/.env` (or pass as env var)
+5. Restart the bridge — it will log `Mode: REAL (MetaApi.cloud)` on startup
 
 ### Demo Credentials (from seed)
 
@@ -123,20 +148,36 @@ DATABASE_URL="postgresql://..." bun run db:seed
 
 Click **Deploy** in Vercel. The first build will take ~60 seconds.
 
-### 6. External MT5 Worker (separate deployment)
+### 6. MT5 Bridge Service (separate deployment)
 
-The MT5 worker is **not** part of this Vercel deploy — it runs on a persistent host. Reference implementation:
+The MT5 bridge is **not** part of the Vercel deploy — it runs on a persistent host that can maintain long-lived TCP connections to MT5 broker servers.
 
-```bash
-# On Render / Railway / Fly.io:
-# - Node.js service
-# - Connects to MT5 via the MetaTrader5 Python package (via a sidecar) or a native MT5 bridge
-# - Reads encrypted password from DB (or receives it via secure API call at link time)
-# - Streams ticks to Vercel frontend via Pusher/Ably
-# - POSTs heartbeats to /api/admin/workers every 10s
-```
+**Deploy `mini-services/mt5-bridge/` to Render / Railway / Fly.io:**
 
-See the SRS §2.1 and §6 for full integration requirements.
+1. Create a new Web Service pointing to the `mini-services/mt5-bridge/` directory
+2. Build command: `bun install`
+3. Start command: `bun index.ts`
+4. Set environment variables:
+   - `METAAPI_API_KEY` — your MetaApi.cloud API token (required for real MT5 connections)
+5. The bridge will listen on its assigned port (default 3001, or use `$PORT` on Render/Railway which auto-injects)
+
+**Wire it to Vercel:**
+
+Set `MT5_BRIDGE_URL=https://your-mt5-bridge.onrender.com` in Vercel env vars. The Next.js app will call the bridge at this URL for all MT5 operations (`/connect`, `/sync/:id`, `/disconnect`).
+
+**Architecture flow:**
+1. User links MT5 account → Next.js `/api/accounts` POST → calls bridge `/connect`
+2. Bridge connects to MT5 broker via MetaApi SDK → returns real account data (balance, equity, margin)
+3. Next.js stores the encrypted credentials + real account state in Postgres
+4. User clicks "Re-sync" → Next.js `/api/accounts/[id]/sync` → calls bridge `/sync/:id` → returns refreshed data
+5. User disconnects → Next.js calls bridge `/disconnect` → bridge closes the MT5 TCP connection
+
+**Real MT5 connection requires:**
+- A [MetaApi.cloud](https://metaapi.cloud) account (free tier: 1 MT5 account, paid tiers for more)
+- Your MT5 account registered on the MetaApi dashboard
+- The `METAAPI_API_KEY` env var set on the bridge service
+
+Without `METAAPI_API_KEY`, the bridge runs in **simulation mode** — it returns realistic data but does NOT actually connect to broker servers. This is clearly logged on bridge startup and in every `/connect` response (`mode: "simulation"`).
 
 ## API Reference
 

@@ -1,12 +1,18 @@
 // Verve Trades — Prisma Schema
 // Note: MT5 passwords are AES-256 encrypted before storage.
+//
+// Database provider: PostgreSQL
+// SQLite is used for local dev only (set DATABASE_URL=file:./dev.db).
+// Production on Vercel REQUIRES a managed Postgres (Neon, Vercel Postgres, Supabase)
+// because Vercel's serverless filesystem is ephemeral — SQLite files get wiped
+// after each invocation.
 
 generator client {
   provider = "prisma-client-js"
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 

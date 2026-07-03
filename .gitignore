@@ -30,8 +30,13 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files (can opt-in for committing if needed)
-.env*
+# env files — NEVER commit .env files to git
+# Vercel uses env vars set in the dashboard, not .env files
+.env
+.env.local
+.env.production
+.env.*.local
+# Note: .env.example IS committed (it has no real secrets, just documentation)
 
 # vercel
 .vercel

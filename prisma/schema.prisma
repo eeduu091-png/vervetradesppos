@@ -2,10 +2,9 @@
 // Note: MT5 passwords are AES-256 encrypted before storage.
 //
 // Database provider: PostgreSQL
-// SQLite is used for local dev only (set DATABASE_URL=file:./dev.db).
-// Production on Vercel REQUIRES a managed Postgres (Neon, Vercel Postgres, Supabase)
-// because Vercel's serverless filesystem is ephemeral — SQLite files get wiped
-// after each invocation.
+// This schema is used for BOTH local dev and Vercel production.
+// Vercel's serverless filesystem is ephemeral — SQLite cannot work there.
+// Both local dev and production must use a PostgreSQL database.
 
 generator client {
   provider = "prisma-client-js"

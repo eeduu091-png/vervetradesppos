@@ -1,25 +1,28 @@
 #!/bin/bash
-# Auto-detect database provider and generate the correct Prisma Client.
+# ============================================================
+# Smart Prisma Client Generator
+# ============================================================
+# This script runs as a postinstall hook. It detects the environment
+# and generates the correct Prisma Client:
 #
-# - If DATABASE_URL starts with "file:" → use SQLite schema (local dev)
-# - If DATABASE_URL starts with "postgresql://" → use PostgreSQL schema (Vercel production)
+# - On Vercel (VERCEL=1 env var is set by Vercel automatically):
+#     Uses schema.prisma (PostgreSQL) — required because Vercel's
+#     serverless filesystem is ephemeral and cannot use SQLite.
 #
-# This runs as a postinstall hook, so the right client is always generated.
+# - In local dev (no VERCEL env var):
+#     Uses schema.local.prisma (SQLite) — works without installing
+#     PostgreSQL locally.
+#
+# The vercel-build script also explicitly runs prisma generate with
+# schema.prisma as a belt-and-suspenders measure.
+# ============================================================
 
 cd /home/z/my-project
 
-DB_URL="${DATABASE_URL:-}"
-
-if [[ "$DB_URL" == file:* ]]; then
-  echo "[prisma:generate] DATABASE_URL is SQLite — using schema.local.prisma"
-  bunx prisma generate --schema=prisma/schema.local.prisma
-elif [[ "$DB_URL" == postgresql://* ]] || [[ "$DB_URL" == postgres://* ]]; then
-  echo "[prisma:generate] DATABASE_URL is PostgreSQL — using schema.prisma"
+if [ "$VERCEL" = "1" ] || [ -n "$CI" ] || [ "$VERCEL_ENV" != "" ]; then
+  echo "[prisma:generate] Vercel/CI environment detected — generating PostgreSQL client"
   bunx prisma generate --schema=prisma/schema.prisma
 else
-  # Default to PostgreSQL (production) when DATABASE_URL is not set or format is unknown.
-  # This ensures Vercel builds get a Postgres client even if DATABASE_URL is set
-  # as a build-time-only env var that hasn't resolved yet.
-  echo "[prisma:generate] DATABASE_URL not set or unrecognized — defaulting to PostgreSQL schema.prisma"
-  bunx prisma generate --schema=prisma/schema.prisma
+  echo "[prisma:generate] Local dev environment — generating SQLite client"
+  bunx prisma generate --schema=prisma/schema.local.prisma
 fi

@@ -17,7 +17,10 @@
 
 set -e
 
-cd /home/z/my-project
+# Use the script's own directory as the project root — works on any machine
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+cd "$PROJECT_DIR"
 
 echo "=".repeat(60)
 echo "  Verve Trades — Production Database Setup"

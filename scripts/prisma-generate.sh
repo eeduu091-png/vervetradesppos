@@ -17,7 +17,11 @@
 # schema.prisma as a belt-and-suspenders measure.
 # ============================================================
 
-cd /home/z/my-project
+# Use the script's own directory as the project root — works on both
+# the sandbox (/home/z/my-project) and Vercel (/vercel/path0/ or similar).
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+cd "$PROJECT_DIR" || exit 1
 
 if [ "$VERCEL" = "1" ] || [ -n "$CI" ] || [ "$VERCEL_ENV" != "" ]; then
   echo "[prisma:generate] Vercel/CI environment detected — generating PostgreSQL client"

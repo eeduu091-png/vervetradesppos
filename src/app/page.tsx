@@ -167,13 +167,10 @@ export default function Home() {
   const healthScore = ruleEvals.length > 0 ? computeHealthScore(ruleEvals) : 100;
   const overallState = ruleEvals.length > 0 ? overallRiskState(ruleEvals) : "SAFE";
 
-  // Onboarding or empty state when no accounts (admin skips this)
-  if (
-    !accountsLoading &&
-    accounts.length === 0 &&
-    effectiveView !== "onboarding" &&
-    !isAdmin
-  ) {
+  // Onboarding or empty state when no accounts (admin skips this).
+  // Note: view === "onboarding" is already handled above (early return),
+  // so at this point view is guaranteed to be something else.
+  if (!accountsLoading && accounts.length === 0 && !isAdmin) {
     return (
       <>
         <OnboardingScreen />

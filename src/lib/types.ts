@@ -81,7 +81,7 @@ export interface PropRuleSet {
   drawdownRules: DrawdownRule[];
   targetRules: TargetRule;
   consistencyRules: ConsistencyRule;
-  tradingRestrictions: TradingRestrictionRule;
+  tradingRestrictions: TradingRestrictionsRule;
 }
 
 export interface RuleEvaluation {

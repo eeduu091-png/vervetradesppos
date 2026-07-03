@@ -157,20 +157,11 @@ export function VerifyEmailScreen() {
                 />
                 <Button
                   onClick={() => token && verify(token)}
-                  disabled={!token || status === "verifying"}
+                  disabled={!token}
                   className="w-full bg-primary text-primary-foreground hover:bg-primary/80 font-mono text-xs font-bold uppercase tracking-wider"
                 >
-                  {status === "verifying" ? (
-                    <>
-                      <Loader2 size={13} className="animate-spin" />
-                      Verifying...
-                    </>
-                  ) : (
-                    <>
-                      Verify Email
-                      <ArrowRight size={13} />
-                    </>
-                  )}
+                  Verify Email
+                  <ArrowRight size={13} />
                 </Button>
               </div>
 

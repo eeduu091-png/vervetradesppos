@@ -1,0 +1,45 @@
+# Enforce LF line endings across all platforms.
+# This prevents the "diff contains a change in line endings from LF to CRLF"
+# warning that occurs when files are committed on Windows with core.autocrlf.
+
+# Default: auto-normalize text files to LF on commit
+* text=auto eol=lf
+
+# Explicitly use LF for source code
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.jsx text eol=lf
+*.json text eol=lf
+*.mjs text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+
+# Config files
+*.config.ts text eol=lf
+*.config.mjs text eol=lf
+*.config.js text eol=lf
+.gitignore text eol=lf
+.env.example text eol=lf
+vercel.json text eol=lf
+
+# Shell scripts — must be LF for Unix servers
+*.sh text eol=lf
+
+# Binary files — don't touch line endings
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.svg binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.eot binary
+*.pdf binary
+*.db binary
+*.sqlite binary

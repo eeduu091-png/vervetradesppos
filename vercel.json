@@ -4,15 +4,5 @@
   "buildCommand": "bun run build",
   "installCommand": "bun install",
   "devCommand": "bun run dev",
-  "regions": ["iad1"],
-  "env": {
-    "NEXTAUTH_URL": "@nextauth-url"
-  },
-  "build": {
-    "env": {
-      "NEXTAUTH_SECRET": "@nextauth-secret",
-      "MT5_ENC_KEY": "@mt5-enc-key",
-      "DATABASE_URL": "@database-url"
-    }
-  }
+  "regions": ["iad1"]
 }

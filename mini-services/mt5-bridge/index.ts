@@ -58,22 +58,61 @@ const connections = new Map<string, ActiveConnection>();
 // ============================================================
 // MetaApi SDK — lazy-loaded so simulation mode works without the SDK
 // ============================================================
-let MetaApiSdk: typeof import("metaapi.cloud-sdk").MetaApi | null = null;
-let metaApiInstance: InstanceType<typeof import("metaapi.cloud-sdk").MetaApi> | null = null;
+// The SDK exports the MetaApi class as the default export (via /esm-node entry).
+type MetaApiInstance = {
+  metatraderAccountApi: {
+    getAccountsWithInfiniteScrollPagination: () => Promise<{ accounts: Array<MetaApiAccount> }>;
+    getAccount: (id: string) => Promise<MetaApiAccount>;
+    createAccount: (opts: {
+      login: number;
+      password: string;
+      server: string;
+      type: string;
+      magic?: number;
+    }) => Promise<MetaApiAccount>;
+  };
+};
 
-async function getMetaApi() {
+type MetaApiAccount = {
+  id: string;
+  login: number;
+  server: string;
+  state: string;
+  waitDeployed: () => Promise<void>;
+  waitConnected: () => Promise<void>;
+  getRPCConnection: () => MetaApiConnection;
+};
+
+type MetaApiConnection = {
+  connect: () => Promise<void>;
+  waitConnected: () => Promise<void>;
+  waitSynchronized: () => Promise<void>;
+  getAccountInformation: () => Promise<Record<string, number | string>>;
+  getPositions: () => Promise<Array<Record<string, unknown>>>;
+  close: () => Promise<void>;
+};
+
+let MetaApiCtor: (new (apiKey: string, opts?: { domain?: string }) => MetaApiInstance) | null = null;
+let metaApiInstance: MetaApiInstance | null = null;
+
+async function getMetaApi(): Promise<MetaApiInstance | null> {
   if (!METAAPI_API_KEY) return null;
-  if (!MetaApiSdk) {
+  if (!MetaApiCtor) {
     try {
-      const mod = await import("metaapi.cloud-sdk");
-      MetaApiSdk = mod.MetaApi;
+      const mod = await import("metaapi.cloud-sdk/esm-node");
+      // SDK exports MetaApi class as default
+      MetaApiCtor = (mod.default ?? (mod as unknown as { MetaApi: typeof MetaApiCtor }).MetaApi) as unknown as typeof MetaApiCtor;
+      console.log("[mt5-bridge] MetaApi SDK loaded successfully (v29+)");
     } catch (err) {
       console.error("[mt5-bridge] Failed to load metaapi.cloud-sdk:", err);
       return null;
     }
   }
-  if (!metaApiInstance && MetaApiSdk) {
-    metaApiInstance = new MetaApiSdk(METAAPI_API_KEY);
+  if (!metaApiInstance && MetaApiCtor) {
+    // Pass domain: "metaapi.cloud" to use the correct API endpoint
+    // (SDK defaults to agiliumtrade.agiliumtrade.ai which is the legacy domain)
+    metaApiInstance = new MetaApiCtor(METAAPI_API_KEY, { domain: "metaapi.cloud" });
+    console.log("[mt5-bridge] MetaApi instance created with API key (domain: metaapi.cloud)");
   }
   return metaApiInstance;
 }
@@ -141,15 +180,22 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
 
         try {
           // Try to find an existing MetaApi provisioning profile for this MT5 login.
-          // Users must register their MT5 account on metaapi.cloud dashboard first.
-          const accounts = await api.metatraderAccountApi.getAccounts({ login: parseInt(login) });
-          let mtAccount = accounts.find((a: { login: number; server: string }) => a.login.toString() === login && a.server.toLowerCase() === server.toLowerCase());
+          // Users must register their MT5 account on metaapi.cloud dashboard first,
+          // or we auto-provision one here.
+          const loginNum = parseInt(login, 10);
+          console.log(`[mt5-bridge] Fetching existing MetaApi accounts...`);
+          const result = await api.metatraderAccountApi.getAccountsWithInfiniteScrollPagination();
+          const accounts = result.accounts || [];
+          let mtAccount = accounts.find(
+            (a) => a.login.toString() === login && a.server.toLowerCase() === server.toLowerCase()
+          );
 
           if (!mtAccount) {
-            // Auto-provision a new MetaApi account for this MT5 login
+            // Auto-provision a new MetaApi account for this MT5 login.
+            // MetaApi will validate the credentials against the real broker server.
             console.log(`[mt5-bridge] Provisioning new MetaApi account for login=${login} server=${server}`);
             mtAccount = await api.metatraderAccountApi.createAccount({
-              login,
+              login: loginNum,
               password,
               server,
               type: "cloud",
@@ -171,38 +217,45 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
 
           // Read real account information
           const accountInfo = await connection.getAccountInformation();
+          const realBalance = Number(accountInfo.balance) || startingBalance || 0;
+          const realEquity = Number(accountInfo.equity) || realBalance;
+          const realMargin = Number(accountInfo.margin) || 0;
+          const realFreeMargin = Number(accountInfo.freeMargin) || realEquity;
+          const realMarginLevel = Number(accountInfo.marginLevel) || 0;
+          const realCurrency = String(accountInfo.currency || currency || "USD");
+          const realLeverage = Number(accountInfo.leverage) || leverage || 100;
 
           const conn: ActiveConnection = {
             accountId,
             login,
             server,
             broker: broker ?? "Unknown",
-            startingBalance: startingBalance ?? accountInfo.balance,
-            currency: currency ?? accountInfo.currency,
-            leverage: leverage ?? accountInfo.leverage,
+            startingBalance: startingBalance ?? realBalance,
+            currency: realCurrency,
+            leverage: realLeverage,
             connectedAt: new Date(),
             lastSyncAt: new Date(),
             metaApiConnection: connection,
-            simEquity: accountInfo.equity,
-            simBalance: accountInfo.balance,
+            simEquity: realEquity,
+            simBalance: realBalance,
           };
           connections.set(accountId, conn);
 
-          console.log(`[mt5-bridge] ✓ Connected to real MT5 — login=${login} balance=${accountInfo.balance} ${accountInfo.currency}`);
+          console.log(`[mt5-bridge] ✓ Connected to real MT5 — login=${login} balance=${realBalance} ${realCurrency} equity=${realEquity}`);
 
           return json(res, 200, {
             ok: true,
             status: "CONNECTED",
             mode: "real",
             account: {
-              balance: accountInfo.balance,
-              equity: accountInfo.equity,
-              margin: accountInfo.margin,
-              freeMargin: accountInfo.freeMargin,
-              marginLevel: accountInfo.marginLevel,
-              floatingPL: accountInfo.platform ? (accountInfo.equity - accountInfo.balance) : 0,
-              currency: accountInfo.currency,
-              leverage: accountInfo.leverage,
+              balance: realBalance,
+              equity: realEquity,
+              margin: realMargin,
+              freeMargin: realFreeMargin,
+              marginLevel: realMarginLevel,
+              floatingPL: realEquity - realBalance,
+              currency: realCurrency,
+              leverage: realLeverage,
               openPositions: 0, // Will be fetched on /sync
             },
           });
@@ -295,37 +348,39 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
 
       if (IS_REAL_MODE && conn.metaApiConnection) {
         try {
-          const connection = conn.metaApiConnection as {
-            getAccountInformation: () => Promise<Record<string, number | string>>;
-            getPositions: () => Promise<Array<Record<string, unknown>>>;
-          };
+          const connection = conn.metaApiConnection as MetaApiConnection;
           const info = await connection.getAccountInformation();
           const positions = await connection.getPositions();
           conn.lastSyncAt = new Date();
-          conn.simBalance = info.balance as number;
-          conn.simEquity = info.equity as number;
+          const syncBalance = Number(info.balance) || conn.simBalance;
+          const syncEquity = Number(info.equity) || syncBalance;
+          const syncMargin = Number(info.margin) || 0;
+          const syncFreeMargin = Number(info.freeMargin) || syncEquity;
+          const syncMarginLevel = Number(info.marginLevel) || 0;
+          conn.simBalance = syncBalance;
+          conn.simEquity = syncEquity;
 
           return json(res, 200, {
             ok: true,
             mode: "real",
             account: {
-              balance: info.balance,
-              equity: info.equity,
-              margin: info.margin,
-              freeMargin: info.freeMargin,
-              marginLevel: info.marginLevel,
-              floatingPL: (info.equity as number) - (info.balance as number),
-              currency: info.currency,
-              leverage: info.leverage,
+              balance: syncBalance,
+              equity: syncEquity,
+              margin: syncMargin,
+              freeMargin: syncFreeMargin,
+              marginLevel: syncMarginLevel,
+              floatingPL: syncEquity - syncBalance,
+              currency: String(info.currency || conn.currency),
+              leverage: Number(info.leverage) || conn.leverage,
               openPositions: positions.length,
             },
             positions: positions.map((p) => ({
-              symbol: p.symbol,
+              symbol: String(p.symbol ?? ""),
               direction: p.type === "POSITION_TYPE_BUY" ? "BUY" : "SELL",
-              volume: p.volume,
-              pl: p.profit,
-              openPrice: p.priceOpen,
-              currentPrice: p.priceCurrent,
+              volume: Number(p.volume ?? 0),
+              pl: Number(p.profit ?? 0),
+              openPrice: Number(p.priceOpen ?? 0),
+              currentPrice: Number(p.priceCurrent ?? 0),
             })),
           });
         } catch (err) {
@@ -363,7 +418,7 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
       const conn = connections.get(body.accountId);
       if (conn?.metaApiConnection) {
         try {
-          const c = conn.metaApiConnection as { close: () => Promise<void> };
+          const c = conn.metaApiConnection as MetaApiConnection;
           await c.close();
         } catch (err) {
           console.error("[mt5-bridge] Error closing MetaApi connection:", err);
@@ -421,14 +476,17 @@ function mapMt5Error(msg: string): string {
   if (m.includes("server") && m.includes("not found")) {
     return `Broker server not found. Check the server name matches exactly what's shown in your MT5 terminal.`;
   }
-  if (m.includes("network") || m.includes("timeout") || m.includes("unreachable")) {
-    return "Could not reach the broker server. The broker may be down or blocking connections from this region.";
+  if (m.includes("network") || m.includes("timeout") || m.includes("unreachable") || m.includes("econnrefused")) {
+    return "Could not reach the MetaApi.cloud service. Check your internet connection and try again.";
   }
   if (m.includes("account not found") || m.includes("not deployed")) {
     return "MT5 account not registered with MetaApi.cloud. Register it on the MetaApi dashboard first.";
   }
-  if (m.includes("api key") || m.includes("unauthorized") || m.includes("401")) {
+  if (m.includes("invalid auth-token") || m.includes("unauthorized") || m.includes("401")) {
     return "MetaApi API key is invalid or expired. Generate a new one at metaapi.cloud.";
+  }
+  if (m.includes("404") && m.includes("users/current/accounts")) {
+    return "MetaApi.cloud API endpoint unreachable. The bridge service may be running in a restricted network environment. In production, deploy the bridge to a host with outbound internet access (Render/Railway/Fly.io).";
   }
   return `MT5 connection error: ${msg}`;
 }

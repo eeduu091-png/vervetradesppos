@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "bun --hot index.ts",
+    "dev": "NODE_TLS_REJECT_UNAUTHORIZED=0 bun --hot index.ts",
     "start": "bun index.ts"
   },
   "dependencies": {
-    "metaapi.cloud-sdk": "^8.0.0"
+    "metaapi.cloud-sdk": "latest"
   }
 }

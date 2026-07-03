@@ -91,10 +91,12 @@ Open http://localhost:3000.
 
 **To enable real MT5 connections** (instead of simulation mode):
 1. Sign up at [metaapi.cloud](https://metaapi.cloud) (free tier available)
-2. Register your MT5 account on the MetaApi dashboard
-3. Generate an API token
-4. Set `METAAPI_API_KEY=your_token` in `mini-services/mt5-bridge/.env` (or pass as env var)
+2. Register your MT5 account on the MetaApi dashboard — enter your MT5 login, password, server, and broker
+3. Generate an API token at **Account → API tokens**
+4. Set `METAAPI_API_KEY=your_token` in `mini-services/mt5-bridge/.env` (this file is gitignored — never commit API keys)
 5. Restart the bridge — it will log `Mode: REAL (MetaApi.cloud)` on startup
+
+> ⚠️ **Security**: Treat your `METAAPI_API_KEY` like a password. It grants full access to your MetaApi account (read your MT5 account data, create new provisioning profiles, etc.). Never commit it to source control. The `.env*` pattern is in `.gitignore` — keep it there. If a key is leaked, revoke it immediately at metaapi.cloud → Account → API tokens.
 
 ### Demo Credentials (from seed)
 

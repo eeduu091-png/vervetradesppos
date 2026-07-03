@@ -79,11 +79,9 @@ export const authOptions: NextAuthOptions = {
     strategy: "jwt",
     maxAge: 30 * 24 * 60 * 60, // 30 days
   },
-  pages: {
-    // We use client-side routing, so these are signal-only
-    signIn: "/?auth=login",
-    error: "/?auth=login",
-  },
+  // No `pages` config — we use client-side routing (Zustand store) for all auth
+  // screens (login, signup, verify). NextAuth's default JSON error responses
+  // work perfectly with signIn("credentials", { redirect: false }) calls.
   callbacks: {
     async jwt({ token, user }) {
       if (user) {
